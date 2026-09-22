@@ -1,0 +1,78 @@
+const defaultAllocations=[{id:'charges',name:'Charges / taxes',percent:30},{id:'reinvestment',name:'Réinvestissement',percent:10},{id:'safety',name:'Épargne sécurité',percent:10},{id:'etf',name:'ETF long terme',percent:5},{id:'available',name:'Disponible',percent:45}];
+const defaults={allocations:defaultAllocations,socialQuarterly:927,socialPaid:[false,false,false,false],entries:[]};
+const months=['Janvier','Février','Mars','Avril','Mai','Juin','Juillet','Août','Septembre','Octobre','Novembre','Décembre'];
+const $=s=>document.querySelector(s),money=n=>new Intl.NumberFormat('fr-BE',{style:'currency',currency:'EUR'}).format(Number(n)||0),parseAmount=v=>{const raw=String(v).replace(/\s/g,'').replace('€','').replace(/[^0-9,.-]/g,'');const normalized=raw.includes(',')?raw.replace(/\./g,'').replace(',','.'):raw;return Math.max(0,Number(normalized)||0)},newId=()=>globalThis.crypto?.randomUUID?.()||`env-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+const esc=s=>String(s).replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#039;','"':'&quot;'}[c]));
+const fmtDate=d=>new Intl.DateTimeFormat('fr-BE',{day:'numeric',month:'short'}).format(new Date(`${d}T12:00:00`));
+const cloneDefaults=()=>JSON.parse(JSON.stringify(defaults));
+function migrateState(candidate){
+  const saved=candidate??JSON.parse(localStorage.getItem('neptune-v1')||localStorage.getItem('melo-finance-v1')||'null');
+  const next=saved&&typeof saved==='object'?saved:cloneDefaults();
+  if(!Array.isArray(next.allocations)){const legacy=Array.isArray(next.split)?next.split:defaultAllocations.map(item=>item.percent);next.allocations=legacy.map((percent,index)=>({...(defaultAllocations[index]||{id:newId(),name:`Enveloppe ${index+1}`}),percent:Number(percent)||0}));delete next.split}
+  next.allocations=next.allocations.map((item,index)=>{const allocation=item&&typeof item==='object'?item:{};return{id:allocation.id||newId(),name:String(allocation.name||defaultAllocations[index]?.name||`Enveloppe ${index+1}`).trim().slice(0,40)||`Enveloppe ${index+1}`,percent:Math.max(0,Math.min(100,Number(allocation.percent)||0))}});
+  next.entries=Array.isArray(next.entries)?next.entries:[];next.socialPaid=Array.isArray(next.socialPaid)?next.socialPaid.slice(0,4):[false,false,false,false];while(next.socialPaid.length<4)next.socialPaid.push(false);const savedQuarterly=Number(next.socialQuarterly);next.socialQuarterly=Number.isFinite(savedQuarterly)?Math.max(0,savedQuarterly):927;return next;
+}
+let state=migrateState(),editingEntryId=null;
+const filters={year:'all',month:'all',query:''};
+const save=()=>{localStorage.setItem('neptune-v1',JSON.stringify(state));localStorage.removeItem('melo-finance-v1')};
+const total=()=>state.entries.reduce((sum,entry)=>sum+entry.amount,0);
+const allocationSum=()=>state.allocations.reduce((sum,item)=>sum+item.percent,0);
+const isBalanced=()=>Math.abs(allocationSum()-100)<.001;
+function toast(message){const el=$('#toast');el.textContent=message;el.classList.add('show');clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>el.classList.remove('show'),2500)}
+function renderAllocationStatus(amount=parseAmount($('#amountInput').value)){
+  const difference=100-allocationSum(),abs=Math.abs(difference),amountDifference=amount*abs/100;
+  const message=Math.abs(difference)<.001?'Répartition prête · 100 %':difference>0?`${abs} % à attribuer${amount?` · ${money(amountDifference)}`:''}`:`${abs} % en trop${amount?` · ${money(amountDifference)}`:''}`;
+  ['#allocationStatus','#allocationStatusAdvanced'].forEach(selector=>{const el=$(selector);if(el){el.textContent=message;el.className=`allocation-status ${isBalanced()?'is-balanced':'is-unbalanced'}`}});
+}
+function renderEnvelopes(amount=parseAmount($('#amountInput').value)){
+  $('#amountDisplay').textContent=money(amount);$('#splitTotal').textContent=money(amount);renderAllocationStatus(amount);
+  $('#envelopes').innerHTML=state.allocations.length?state.allocations.map(item=>`<article class="envelope"><div class="envelope-top"><div class="envelope-name">${esc(item.name)} <span>· ${item.percent} %</span></div><div class="envelope-value">${money(amount*item.percent/100)}</div></div><div class="bar"><span style="width:${item.percent}%;background:#0a84ff"></span></div></article>`).join(''):'<p class="empty">Ajoute une enveloppe en mode avancé</p>';
+}
+function dateParts(date){const [year,month]=String(date||'').split('-').map(Number);return{year,month}}
+function populateHistoryFilters(){
+  const years=[...new Set(state.entries.map(entry=>dateParts(entry.date).year).filter(Number.isFinite))].sort((a,b)=>b-a);
+  if(filters.year!=='all'&&!years.includes(Number(filters.year)))filters.year='all';
+  $('#yearFilter').innerHTML=`<option value="all">Toutes les années</option>${years.map(year=>`<option value="${year}">${year}</option>`).join('')}`;
+  $('#monthFilter').innerHTML=`<option value="all">Tous les mois</option>${months.map((month,index)=>`<option value="${index+1}">${month}</option>`).join('')}`;
+  $('#yearFilter').value=filters.year;$('#monthFilter').value=filters.month;$('#historySearch').value=filters.query;
+}
+function renderHistory(){
+  populateHistoryFilters();const query=filters.query.toLocaleLowerCase('fr');
+  const entries=state.entries.filter(entry=>{const {year,month}=dateParts(entry.date);return(filters.year==='all'||year===Number(filters.year))&&(filters.month==='all'||month===Number(filters.month))&&(!query||String(entry.source||'').toLocaleLowerCase('fr').includes(query)||String(entry.amount).includes(query))});
+  const el=$('#history');if(!entries.length){el.innerHTML='<p class="empty">Aucune entrée</p>';return}
+  el.innerHTML=entries.slice().reverse().map(entry=>`<article class="history-item"><div><div class="history-source">${esc(entry.source||'Entrée d’argent')}</div><div class="history-date">${fmtDate(entry.date)}</div></div><div class="history-amount">${money(entry.amount)}</div><button class="history-edit" aria-label="Modifier" data-edit="${entry.id}">✎</button><button class="history-delete" aria-label="Supprimer" data-id="${entry.id}">×</button></article>`).join('');
+}
+function renderAdvanced(){
+  const income=total(),charges=state.allocations.find(item=>item.id==='charges')?.percent||0,reserve=income*charges/100,socialQuarterly=state.socialQuarterly,socialAnnual=socialQuarterly*4,socialMonthly=socialAnnual/12,paid=state.socialPaid.filter(Boolean).length*socialQuarterly,gap=Math.max(0,socialAnnual-reserve);
+  $('#annualIncome').textContent=money(income);$('#annualEntries').textContent=`${state.entries.length} entrée${state.entries.length!==1?'s':''}`;$('#taxReserve').textContent=money(reserve);$('#socialGoal').textContent=money(socialAnnual);$('#socialGap').textContent=money(gap);$('#socialGapNote').textContent=gap?'sur la réserve':'objectif atteint';
+  $('#quarters').innerHTML=['T1','T2','T3','T4'].map((quarter,index)=>`<button class="quarter ${state.socialPaid[index]?'done':''}" data-quarter="${index}" type="button">${quarter}<b>${state.socialPaid[index]?'Payé':money(socialQuarterly)}</b></button>`).join('');
+  const paidPercent=socialAnnual?Math.round(paid/socialAnnual*100):0;$('#socialProgress').style.width=`${paidPercent}%`;$('#socialPaid').textContent=`${money(paid)} payé`;$('#socialPercent').textContent=`${paidPercent} %`;$('#socialQuarterly').value=String(socialQuarterly).replace('.',',');$('#socialMonthly').textContent=`${money(socialMonthly)} / mois`;$('#socialAnnual').textContent=`${money(socialAnnual)} / an`;
+  $('#projections').innerHTML=state.allocations.length?state.allocations.map(item=>`<div class="projection"><i></i><span>${esc(item.name)} <em>· ${item.percent} %</em></span><strong>${money(income*item.percent/100)}</strong></div>`).join(''):'<p class="empty">Aucune enveloppe</p>';
+  $('#settingsList').innerHTML=state.allocations.map(item=>`<div class="setting" data-allocation="${item.id}"><input class="name-input" aria-label="Nom de l’enveloppe" data-field="name" type="text" maxlength="40" value="${esc(item.name)}"><label class="percent-input"><input aria-label="Pourcentage de ${esc(item.name)}" data-field="percent" inputmode="decimal" type="number" min="0" max="100" value="${item.percent}"><span>%</span></label><button class="remove-envelope" data-delete="${item.id}" type="button" aria-label="Supprimer ${esc(item.name)}">−</button></div>`).join('');renderAllocationStatus();
+}
+function updateEntryButton(){$('#addEntry').innerHTML=editingEntryId?'Mettre à jour <span>→</span>':'Ajouter <span>→</span>'}
+function render(){renderEnvelopes();renderHistory();renderAdvanced();updateEntryButton()}
+function addEntry(){
+  const amount=parseAmount($('#amountInput').value);if(!amount){toast('Indique un montant supérieur à 0 €');$('#amountInput').focus();return}if(!isBalanced()){toast('Ajuste la répartition à 100 % avant d’ajouter');return}
+  const payload={amount,source:$('#sourceInput').value.trim(),date:$('#dateInput').value||new Date().toISOString().slice(0,10)};
+  const existing=state.entries.find(entry=>entry.id===editingEntryId);if(existing)Object.assign(existing,payload);else state.entries.push({id:newId(),...payload});
+  const edited=Boolean(existing);editingEntryId=null;save();$('#amountInput').value='';$('#sourceInput').value='';render();toast(edited?'Entrée mise à jour':'Entrée répartie');
+}
+function startEdit(id){const entry=state.entries.find(item=>item.id===id);if(!entry)return;editingEntryId=id;$('#amountInput').value=String(entry.amount).replace('.',',');$('#sourceInput').value=entry.source||'';$('#dateInput').value=entry.date;renderEnvelopes(entry.amount);updateEntryButton();if(!$('#simpleScreen').classList.contains('active'))$('#modeSwitch').click();scrollTo({top:0,behavior:'smooth'});toast('Modifie puis valide')}
+function saveAllocation(target){const row=target.closest('[data-allocation]');if(!row)return;const item=state.allocations.find(allocation=>allocation.id===row.dataset.allocation);if(!item)return;if(target.dataset.field==='name')item.name=target.value.trim().slice(0,40)||'Sans nom';if(target.dataset.field==='percent')item.percent=Math.max(0,Math.min(100,Number(target.value)||0));save();render();if(!isBalanced())toast(`Répartition à ${allocationSum()} %`)}
+function bytesToBase64(bytes){let binary='';for(let index=0;index<bytes.length;index+=0x8000)binary+=String.fromCharCode(...bytes.subarray(index,index+0x8000));return btoa(binary)}
+const base64ToBytes=value=>Uint8Array.from(atob(value),char=>char.charCodeAt(0));
+async function deriveKey(passphrase,salt){const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(passphrase),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:150000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
+function requirePassphrase(){const value=$('#backupPassphrase').value;if(value.length<8){toast('Choisis un mot de passe d’au moins 8 caractères');return null}if(!window.isSecureContext||!window.crypto?.subtle){toast('Cette fonction nécessite l’adresse HTTPS de Neptune');return null}return value}
+async function exportBackup(){const passphrase=requirePassphrase();if(!passphrase)return;const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),key=await deriveKey(passphrase,salt),plain=new TextEncoder().encode(JSON.stringify({version:1,exportedAt:new Date().toISOString(),state})),cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,plain),backup={version:1,encrypted:true,salt:bytesToBase64(salt),iv:bytesToBase64(iv),ciphertext:bytesToBase64(new Uint8Array(cipher))},blob=new Blob([JSON.stringify(backup)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`neptune-sauvegarde-${new Date().toISOString().slice(0,10)}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Sauvegarde chiffrée créée')}
+async function importBackup(){const passphrase=requirePassphrase(),file=$('#backupFile').files[0];if(!passphrase||!file)return void toast('Choisis d’abord un fichier de sauvegarde');try{const backup=JSON.parse(await file.text());if(!backup.encrypted||!backup.salt||!backup.iv||!backup.ciphertext)throw Error('invalid');const key=await deriveKey(passphrase,base64ToBytes(backup.salt)),plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:base64ToBytes(backup.iv)},key,base64ToBytes(backup.ciphertext)),payload=JSON.parse(new TextDecoder().decode(plain));if(!payload.state||!confirm('Remplacer les données actuellement enregistrées sur cet iPhone ?'))return;state=migrateState(payload.state);editingEntryId=null;save();render();toast('Sauvegarde restaurée')}catch{toast('Fichier ou mot de passe incorrect')}}
+$('#amountInput').addEventListener('input',()=>renderEnvelopes());$('#addEntry').addEventListener('click',addEntry);
+$('#history').addEventListener('click',event=>{const edit=event.target.dataset.edit,id=event.target.dataset.id;if(edit)return startEdit(edit);if(id){state.entries=state.entries.filter(entry=>entry.id!==id);if(editingEntryId===id)editingEntryId=null;save();render();toast('Entrée supprimée')}});
+$('#clearHistory').addEventListener('click',()=>{if(state.entries.length&&confirm('Effacer tout l’historique ?')){state.entries=[];editingEntryId=null;save();render();toast('Historique effacé')}});
+$('#historySearch').addEventListener('input',event=>{filters.query=event.target.value;renderHistory()});$('#yearFilter').addEventListener('change',event=>{filters.year=event.target.value;renderHistory()});$('#monthFilter').addEventListener('change',event=>{filters.month=event.target.value;renderHistory()});
+$('#quarters').addEventListener('click',event=>{const button=event.target.closest('[data-quarter]');if(button){const index=Number(button.dataset.quarter);state.socialPaid[index]=!state.socialPaid[index];save();renderAdvanced()}});
+$('#settingsList').addEventListener('change',event=>{if(event.target.dataset.field)saveAllocation(event.target)});$('#settingsList').addEventListener('click',event=>{const button=event.target.closest('[data-delete]');if(!button)return;const item=state.allocations.find(allocation=>allocation.id===button.dataset.delete);if(item&&confirm(`Supprimer « ${item.name} » ?`)){state.allocations=state.allocations.filter(allocation=>allocation.id!==item.id);save();render();toast('Enveloppe supprimée')}});$('#addEnvelope').addEventListener('click',()=>{state.allocations.push({id:newId(),name:'Nouvelle enveloppe',percent:0});save();render();toast('Nouvelle enveloppe ajoutée')});
+$('#socialQuarterly').addEventListener('change',event=>{state.socialQuarterly=parseAmount(event.target.value);save();renderAdvanced();toast('Cotisation sociale mise à jour')});$('#resetSettings').addEventListener('click',event=>{event.preventDefault();event.stopPropagation();state.allocations=JSON.parse(JSON.stringify(defaultAllocations));save();render();toast('Répartition réinitialisée')});
+$('#exportBackup').addEventListener('click',()=>exportBackup().catch(()=>toast('Création de sauvegarde impossible')));$('#importBackup').addEventListener('click',()=>importBackup());
+$('#modeSwitch').addEventListener('click',()=>{const simple=$('#simpleScreen'),advanced=$('#advancedScreen'),isSimple=simple.classList.contains('active');simple.classList.toggle('active',!isSimple);advanced.classList.toggle('active',isSimple);$('#modeLabel').textContent=isSimple?'Avancé':'Simple';scrollTo({top:0,behavior:'smooth'})});
+$('#today').textContent=new Intl.DateTimeFormat('fr-BE',{weekday:'long',day:'numeric',month:'long'}).format(new Date());$('#dateInput').value=new Date().toISOString().slice(0,10);save();render();
