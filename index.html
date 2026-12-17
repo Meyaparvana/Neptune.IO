@@ -848,6 +848,7 @@ input::placeholder,.source-row input::placeholder,.category-row input::placehold
 body{font-size:14px;line-height:1.55}
 .fine-print,.coverage p,.forecast-detail,.vat-breakdown,.backup-reminder,
 .vat-alert,.ipp-note p{font-size:12.5px;line-height:1.65}
+.fine-print a{color:var(--accent);text-underline-offset:3px}
 .list-title,.history-source,.projection span,.name-input{font-size:13.5px}
 .source-row input,.category-row input,.mini-form input,.outflow-form input,
 .history-controls input,.ipp-field input{font-size:13.5px}
@@ -942,6 +943,10 @@ body[data-profile="personal"] .pro-only{display:none!important}
 .profile-toggle-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 12px}
 .profile-toggle-row .toggle-chip{min-height:52px}
 @media (prefers-reduced-motion:reduce){.profile-chooser,.profile-chooser-box{animation:none}}
+
+/* Mention compteur de visites : sobre, en pied d'app */
+.privacy-note{margin:30px 6px 0;text-align:center;color:var(--secondary);
+  font-family:var(--font-mono);font-size:11px;line-height:1.7;letter-spacing:.03em}
 </style>
   <title>Neptune bêta — portefeuille</title>
 </head>
@@ -1201,6 +1206,7 @@ body[data-profile="personal"] .pro-only{display:none!important}
             </select></label>
           <div id="deadlineList"></div>
           <p class="fine-print" id="deadlineNote"></p>
+          <p class="fine-print" id="deadlineSource" hidden>Source versements anticipés : <a href="https://www.bfs.be/news/versements-anticipes---derniere-ligne-droite-avant-le-21-decembre-2026" target="_blank" rel="noopener noreferrer">BFS — dernière ligne droite avant le 21 décembre 2026</a></p>
         </div>
       </details>
 
@@ -1427,12 +1433,16 @@ body[data-profile="personal"] .pro-only{display:none!important}
         </div>
       </details>
     </section>
+    <footer class="privacy-note">Vos données financières restent uniquement dans votre navigateur.</footer>
   </main>
   <div id="toast" class="toast" role="status" aria-live="polite"><span id="toastMessage"></span><button id="toastUndo" type="button" hidden>Annuler</button></div>
   <script>
 'use strict';
 
-/* Neptune — portefeuille local, sans compte et sans envoi réseau.
+/* Neptune — portefeuille local, sans compte. Les données financières
+   ne quittent jamais l'appareil ; seul un compteur de visites anonyme
+   (GoatCounter, en bas de page) peut envoyer une visite, sans cookies
+   ni données personnelles ou financières.
    Les fonctions pures sont exportées pour les tests Node ; l'interface
    ne démarre que dans un navigateur. */
 
@@ -2064,12 +2074,25 @@ function upcomingDeadlines(settings, socialQuarterly, from, socialPaidByYear, li
   const start = from instanceof Date ? from : new Date();
   const today = localDateString(start);
   const pad = (n) => String(n).padStart(2, '0');
-  const make = (type, label, year, month, day, amount) => ({
+  const make = (type, label, year, month, day, amount, extra) => Object.assign({
     id: type + '-' + year + '-' + pad(month) + '-' + pad(day),
     type: type, label: label,
     date: year + '-' + pad(month) + '-' + pad(day),
     amount: roundMoney(Math.max(0, Number(amount) || 0))
-  });
+  }, extra || {});
+  /* Report au jour ouvrable suivant quand l'échéance tombe un week-end
+     (samedi ou dimanche) : renvoie [année, mois, jour, reporté ?]. */
+  const nextWorkingDay = (year, month, day) => {
+    const d = new Date(year, month - 1, day);
+    let shifted = false;
+    while (d.getDay() === 0 || d.getDay() === 6) {
+      d.setDate(d.getDate() + 1);
+      shifted = true;
+    }
+    return [d.getFullYear(), d.getMonth() + 1, d.getDate(), shifted];
+  };
+  const shortDate = (year, month, day) =>
+    day + ' ' + monthShort[month - 1] + ' ' + year;
   const lastDay = (year, month) => new Date(year, month, 0).getDate();
   const plusDays = (year, month, day, days) => {
     const d = new Date(year, month - 1, day + days);
@@ -2146,10 +2169,46 @@ function upcomingDeadlines(settings, socialQuarterly, from, socialPaidByYear, li
         list.push(make('advance', 'Impôts cantonaux / fédéral (repère)',
           year, 3, 31, config.advanceAmount));
       } else {
-        [[4, 10, 'VA1'], [7, 10, 'VA2'], [10, 10, 'VA3'], [12, 20, 'VA4']].forEach((item) => {
+        /* Belgique, indépendant en personne physique. Dès les revenus
+           2026 : plus de majoration, bonifications VA1 3 %, VA2 2,5 %,
+           VA3 2 %, VA4 1,5 %, et nouveau VA5 à 1 % (fenêtre du
+           22 décembre 2026 au 22 février 2027 pour les revenus 2026).
+           Échéance un week-end : report au jour ouvrable suivant, donc
+           VA4 revenus 2026 le lundi 21 décembre 2026 (le 20 est un
+           dimanche). C'est la date de réception qui compte, pas celle
+           de l'ordre. Source vérifiée :
+           https://www.bfs.be/news/versements-anticipes---derniere-ligne-droite-avant-le-21-decembre-2026 */
+        let va4Due = null;
+        [[4, 10, 'VA1', '3'], [7, 10, 'VA2', '2,5'],
+         [10, 10, 'VA3', '2'], [12, 20, 'VA4', '1,5']].forEach((item) => {
+          const due = nextWorkingDay(year, item[0], item[1]);
+          if (item[2] === 'VA4') va4Due = due;
+          const detail = (year >= 2026
+            ? 'Bonification ' + item[3] + ' % · revenus ' + year
+            : 'Revenus ' + year) +
+            (due[3]
+              ? ' · reporté du ' + shortDate(year, item[0], item[1]) + ' (week-end)'
+              : '');
           list.push(make('advance', 'Versement anticipé ' + item[2],
-            year, item[0], item[1], config.advanceAmount));
+            due[0], due[1], due[2], config.advanceAmount, { detail: detail }));
         });
+        if (year >= 2026 && va4Due) {
+          /* VA5 : fenêtre ouverte le lendemain de l'échéance VA4 et
+             fermée le 22 février suivant (reportée si week-end).
+             Alternative ou complément au VA4, au plus juste : repère
+             optionnel, jamais additionné à la prévision. */
+          const windowStart = plusDays(va4Due[0], va4Due[1], va4Due[2], 1);
+          const due = nextWorkingDay(year + 1, 2, 22);
+          list.push(make('advance', 'Versement anticipé VA5',
+            due[0], due[1], due[2], config.advanceAmount, {
+              optional: true,
+              detail: 'Fenêtre du ' +
+                shortDate(windowStart[0], windowStart[1], windowStart[2]) +
+                ' au ' + shortDate(due[0], due[1], due[2]) +
+                ' · bonification 1 % · revenus ' + year +
+                ' · alternative ou complément au VA4, au plus juste'
+            }));
+        }
       }
     }
   }
@@ -2211,7 +2270,8 @@ function forecastThreeMonths(state, from) {
       expected = roundMoney(expected + overdueBefore);
     }
     const deadlineTotal = roundMoney(deadlines
-      .filter((item) => dateParts(item.date).year === year && dateParts(item.date).month === month)
+      .filter((item) => !item.optional &&
+        dateParts(item.date).year === year && dateParts(item.date).month === month)
       .reduce((sum, item) => sum + item.amount, 0));
     const net = roundMoney(expected - charges - deadlineTotal);
     balance = roundMoney(balance + net);
@@ -3265,7 +3325,10 @@ if (typeof document !== 'undefined') {
     }).join('');
     $('#forecastNote').textContent =
       'Hypothèses : factures en attente à leur échéance (retards comptés dès ce mois-ci, en TTC si régime normal), ' +
-      'charges récurrentes lissées au mois, échéances activées ci-dessous. Le solde de départ additionne vos entrées TTC et sorties enregistrées. Prévision, pas une garantie.';
+      'charges récurrentes lissées au mois, échéances activées ci-dessous' +
+      (countryOf(state) === 'BE'
+        ? ' (le VA5, fenêtre optionnelle, n’y est pas additionné)' : '') +
+      '. Le solde de départ additionne vos entrées TTC et sorties enregistrées. Prévision, pas une garantie.';
   }
 
   function renderInvoices() {
@@ -3469,7 +3532,8 @@ if (typeof document !== 'undefined') {
         '. Le provisionné est comparé, en cumulé, au solde de votre enveloppe charges. Repères 2026, pas un conseil fiscal : vérifiez vos échéances réelles.'
       : country === 'CH'
         ? 'Dates génériques de repère : acomptes AVS/AI/APG trimestriels dans les 10 jours suivant le trimestre, décompte TVA dans les 60 jours suivant la période si assujetti, impôts cantonaux et fédéral direct en repère annuel configurable selon votre canton. Le provisionné est comparé, en cumulé, au solde de votre enveloppe charges. Repères 2026, pas un conseil fiscal : vérifiez vos échéances réelles.'
-        : 'Dates génériques de repère : cotisations sociales en fin de trimestre, TVA le 25 (trimestriel) ou le 20 (mensuel) du mois suivant, versements anticipés les 10 avril, 10 juillet, 10 octobre et 20 décembre. Le provisionné est comparé, en cumulé, au solde de votre enveloppe charges. Repères 2026, pas un conseil fiscal : vérifiez vos échéances réelles.';
+        : 'Dates génériques de repère : cotisations sociales en fin de trimestre, TVA le 25 (trimestriel) ou le 20 (mensuel) du mois suivant. Versements anticipés (indépendant en personne physique) : VA1 le 10 avril, VA2 le 10 juillet, VA3 le 10 octobre, VA4 le 20 décembre, reportés au jour ouvrable suivant quand l’échéance tombe un week-end — VA4 revenus 2026 le lundi 21 décembre 2026, le 20 étant un dimanche. Dès les revenus 2026, plus de majoration ; bonifications VA1 3 %, VA2 2,5 %, VA3 2 %, VA4 1,5 %. Nouveau VA5 : du 22 décembre 2026 au 22 février 2027, bonification 1 %, rattaché aux revenus 2026, en alternative ou en complément au VA4. C’est la date de réception du versement qui compte, pas celle de l’ordre : prévoyez le délai bancaire. Le provisionné est comparé, en cumulé, au solde de votre enveloppe charges. Repères configurables, pas un conseil fiscal : vérifiez vos échéances réelles.';
+    $('#deadlineSource').hidden = country !== 'BE';
     const deadlines = upcomingDeadlines(
       settings, state.socialQuarterly, new Date(), state.socialPaidByYear, 6,
       deadlineOptions(state, new Date()));
@@ -3477,21 +3541,31 @@ if (typeof document !== 'undefined') {
     let provisionPool = Math.max(0, chargesEnv ? chargesEnv.balance : 0);
     $('#deadlineList').innerHTML = deadlines.length
       ? deadlines.map((deadline) => {
-          const provisioned = Math.min(provisionPool, deadline.amount);
-          provisionPool = roundMoney(provisionPool - provisioned);
+          const provisioned = deadline.optional
+            ? 0 : Math.min(provisionPool, deadline.amount);
+          if (!deadline.optional) {
+            provisionPool = roundMoney(provisionPool - provisioned);
+          }
           const missing = roundMoney(deadline.amount - provisioned);
-          const badge = deadline.amount <= 0
-            ? '<span class="badge badge-warn">Montant à configurer</span>'
-            : missing <= 0
-              ? '<span class="badge badge-paid">Provisionné</span>'
-              : provisioned > 0
-                ? '<span class="badge badge-warn">Partiel</span>'
-                : '<span class="badge badge-overdue">À provisionner</span>';
+          const badge = deadline.optional
+            ? '<span class="badge badge-pending">Fenêtre optionnelle</span>'
+            : deadline.amount <= 0
+              ? '<span class="badge badge-warn">Montant à configurer</span>'
+              : missing <= 0
+                ? '<span class="badge badge-paid">Provisionné</span>'
+                : provisioned > 0
+                  ? '<span class="badge badge-warn">Partiel</span>'
+                  : '<span class="badge badge-overdue">À provisionner</span>';
+          const provisionLine = deadline.optional
+            ? 'Montant repère configurable, non additionné à la prévision ni au provisionné cumulé.'
+            : 'Provisionné (enveloppe charges, en cumulé) : ' +
+              money(provisioned) + (missing > 0 ? ' · reste ' + money(missing) : '');
           return '<article class="list-item"><div class="list-main">' +
             '<div class="deadline-date">' + esc(fmtDate(deadline.date)) + '</div>' +
             '<div class="list-title">' + esc(deadline.label) + ' ' + badge + '</div>' +
-            '<div class="list-sub">Provisionné (enveloppe charges, en cumulé) : ' +
-            money(provisioned) + (missing > 0 ? ' · reste ' + money(missing) : '') + '</div></div>' +
+            (deadline.detail
+              ? '<div class="list-sub">' + esc(deadline.detail) + '</div>' : '') +
+            '<div class="list-sub">' + provisionLine + '</div></div>' +
             '<div class="list-amount">' + (deadline.amount > 0 ? money(deadline.amount) : '—') + '</div></article>';
         }).join('')
       : '<p class="empty">Aucune échéance activée</p>';
@@ -4969,6 +5043,47 @@ if (typeof document !== 'undefined') {
       }
     });
   }
+})();
+</script>
+<script>
+/* ── Compteur de visites GoatCounter (anonyme, sans cookies) ──────────
+   À ACTIVER : remplacer le placeholder ci-dessous par le code du site
+   GoatCounter de Melo (le sous-domaine choisi à l'inscription, par ex.
+   « neptune » pour neptune.goatcounter.com). Tant que le placeholder
+   est présent, aucun script n'est chargé et aucune visite n'est
+   envoyée, pour ne jamais compter vers un compte qui n'est pas le sien.
+   Garde-fous : Do Not Track et Global Privacy Control respectés,
+   chemin fixe « / », titre fixe, aucun référent transmis, aucun
+   événement de clic, aucune donnée financière ou personnelle lue ni
+   envoyée, échec silencieux hors ligne ou en cas d'erreur réseau. */
+(function () {
+  var GOATCOUNTER_SITE_CODE = 'REMPLACER_PAR_LE_CODE_GOATCOUNTER';
+  try {
+    var code = String(GOATCOUNTER_SITE_CODE || '').trim().toLowerCase();
+    if (!code || code.indexOf('remplacer') !== -1 ||
+        !/^[a-z0-9][a-z0-9-]*$/.test(code)) return;
+    var dnt = navigator.doNotTrack || window.doNotTrack ||
+      navigator.msDoNotTrack;
+    if (dnt === '1' || dnt === 'yes' ||
+        navigator.globalPrivacyControl === true) return;
+    if (navigator.onLine === false) return;
+    if (location.protocol === 'file:' ||
+        location.hostname === 'localhost' ||
+        location.hostname === '127.0.0.1') return;
+    window.goatcounter = {
+      path: '/',
+      title: 'Neptune',
+      referrer: '',
+      no_events: true
+    };
+    var script = document.createElement('script');
+    script.async = true;
+    script.src = 'https://gc.zgo.at/count.js';
+    script.setAttribute('data-goatcounter',
+      'https://' + code + '.goatcounter.com/count');
+    script.onerror = function () { /* hors ligne : silence */ };
+    document.body.appendChild(script);
+  } catch (e) { /* le compteur ne doit jamais gêner l'app */ }
 })();
 </script>
 </body>
